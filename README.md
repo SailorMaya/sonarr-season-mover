@@ -43,6 +43,7 @@ Each run, it checks every show whose Sonarr path is inside one of your airing fo
 
 - It never deletes files. It only removes folders that are completely empty after a move.
 - It never overwrites. If a file already exists at the destination, it's left alone and reported.
+- Episodes are unmonitored in Sonarr before their files move, so a Sonarr error can't leave moved episodes that Sonarr would download again. An error with one show is reported and the other shows still run.
 - `--dry-run` shows exactly what it would do.
 - Every run logs which shows are waiting and why.
 

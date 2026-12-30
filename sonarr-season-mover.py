@@ -72,9 +72,9 @@ def load_config(path):
             if "=" not in line:
                 sys.exit(f"{path}:{n}: expected KEY=VALUE")
             k, v = line.split("=", 1)
-            v = v.split(" #")[0].strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                v = v[1:-1]
+            v = v.strip()
+            q = re.match(r"""^(["'])(.*?)\1\s*(#.*)?$""", v)
+            v = q.group(2) if q else v.split(" #")[0].strip()   # a quoted value may contain " #"
             c[k.strip()] = v
     for k in DEFAULTS:
         if k in os.environ:
@@ -161,16 +161,18 @@ def make_dirs(path):
             os.chmod(p, int(C["DIR_MODE"], 8))
 
 
-def sidecars(local_file):
-    """Subtitles, .nfo, thumbnails etc. that belong to an episode file."""
+def sidecars(local_file, episode_files=()):
+    """Subtitles, .nfo, thumbnails etc. that belong to an episode file. Never another
+    episode file ("Show 01.mkv" would otherwise claim "Show 01.5.mkv")."""
     d, base = os.path.split(local_file)
     stem = os.path.splitext(base)[0]
     try:
         names = os.listdir(d)
     except OSError:
         return []
-    return [os.path.join(d, f) for f in names
-            if f != base and f.startswith(stem) and f[len(stem):len(stem) + 1] in (".", "-")]
+    return [p for p in (os.path.join(d, f) for f in names
+                        if f != base and f.startswith(stem) and f[len(stem):len(stem) + 1] in (".", "-"))
+            if p not in episode_files]
 
 
 def newest_age(paths):
@@ -200,11 +202,13 @@ def move_file(src, src_root, dst_root):
     return True
 
 
-def remove_empty_dirs(root):
+def remove_empty_dirs(root, keep_root=False):
     """Only removes directories that are completely empty."""
     if DRY:
         return
     for d, _, _ in sorted(os.walk(root), key=lambda x: -len(x[0])):
+        if keep_root and d == root:
+            continue
         try:
             os.rmdir(d)
         except OSError:
@@ -212,7 +216,7 @@ def remove_empty_dirs(root):
 
 
 # ---- logic ------------------------------------------------------------------
-def check_season(season, eps, files):
+def check_season(season, eps, files, all_files=()):
     """Return (ok, text). text is the wait reason, or a note when ok."""
     wait = timedelta(days=int(C["WAIT_DAYS"]))
     brk = timedelta(days=int(C["BREAK_DAYS"]))
@@ -236,7 +240,7 @@ def check_season(season, eps, files):
     missing = [e for e, _ in aired if e["monitored"] and not e["hasFile"]]
     if missing and since < give_up:
         return False, f"{tag}: {len(missing)} aired episode(s) not downloaded yet"
-    paths = [p for f in files for p in [f] + sidecars(f)]
+    paths = [p for f in files for p in [f] + sidecars(f, all_files)]
     age = newest_age(paths)
     if age is not None and age < int(C["QUIET_HOURS"]) * 3600:
         return False, f"{tag}: files changed {age / 3600:.0f}h ago (still encoding?)"
@@ -264,96 +268,112 @@ def run():
     state = load_state()
 
     for s in sorted(series, key=lambda x: x["title"].lower()):
-        path = s["path"].rstrip("/")
-        if not any(path.startswith(src + "/") for src in sources):
-            continue
-        sid, title = s["id"], s["title"]
-        local_path = to_local(path)
-        dest = finished + "/" + os.path.basename(path)
-        local_dest = to_local(dest)
-        known = str(sid) in state
-        if not os.path.isdir(local_path) and not known:
-            continue
-        efs = [f for f in api("GET", f"/episodefile?seriesId={sid}")
-               if to_local(f["path"]).startswith(local_path + "/")]
-        if not efs and not known:
-            continue                     # nothing of ours to move
-        if sid in in_queue:
-            waiting.append(f"{title}: still downloading")
-            continue
-        eps = api("GET", f"/episode?seriesId={sid}")
-        by_season = {}
-        for f in efs:
-            by_season.setdefault(f["seasonNumber"], []).append(to_local(f["path"]))
-        checks = {n: check_season(n, eps, fl) for n, fl in sorted(by_season.items()) if n > 0}
-        ended = s["status"] == "ended" and not s.get("nextAiring")
-
-        if ended:
-            not_ready = [txt for ok, txt in checks.values() if not ok]
-            if not_ready:
-                waiting.extend(f"{title}: {t}" for t in not_ready)
-                continue
-            note = "; ".join(f"S{n:02d} {t}" for n, (ok, t) in checks.items() if t)
-            note = f" ({note})" if note else ""
-            if not os.path.exists(local_dest) and not known:
-                # Simple case: let Sonarr move the whole folder.
-                if not DRY:
-                    s["path"] = dest
-                    api("PUT", f"/series/{sid}?moveFiles=true", s)
-                log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {title} (ended, whole show){note}")
-            else:
-                # Earlier seasons are already in the finished folder: merge the
-                # rest in, then point Sonarr at the finished folder and rescan.
-                n = 0
-                if os.path.isdir(local_path):
-                    for d, _, names in os.walk(local_path):
-                        for name in names:
-                            n += move_file(os.path.join(d, name), local_path, local_dest)
-                    remove_empty_dirs(local_path)
-                if not DRY:
-                    s["path"] = dest
-                    api("PUT", f"/series/{sid}?moveFiles=false", s)
-                    api("POST", "/command", {"name": "RescanSeries", "seriesId": sid})
-                    state.pop(str(sid), None)
-                log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {title} (ended, last {n} file(s), "
-                    f"Sonarr now points at the finished folder){note}")
-            moved.append(title + note)
-            continue
-
-        # Still airing / more seasons coming: move each finished season.
-        done = []
-        for n, (ok, txt) in checks.items():
-            if not ok:
-                waiting.append(f"{title}: {txt}")
-                continue
-            count = 0
-            for f in by_season[n]:
-                for p in [f] + sidecars(f):
-                    count += move_file(p, local_path, local_dest)
-            season_files = {x["id"] for x in efs if x["seasonNumber"] == n}
-            ep_ids = [e["id"] for e in eps if e["seasonNumber"] == n and e.get("hasFile")
-                      and e.get("episodeFileId") in season_files]
-            season_over = not any((parse(e.get("airDateUtc")) or NOW) >= NOW
-                                  for e in eps if e["seasonNumber"] == n)
-            if not DRY and ep_ids:
-                api("PUT", "/episode/monitor", {"episodeIds": ep_ids, "monitored": False})
-            done.append((n, season_over))
-            label = f"{title} S{n:02d}" + (f" ({txt})" if txt else "")
-            log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {label}: {count} file(s) -> {dest}")
-            moved.append(label)
-        if done and not DRY:
-            over = {n for n, o in done if o}
-            if over:
-                fresh = api("GET", f"/series/{sid}")
-                for season in fresh["seasons"]:
-                    if season["seasonNumber"] in over:
-                        season["monitored"] = False
-                api("PUT", f"/series/{sid}?moveFiles=false", fresh)
-            api("POST", "/command", {"name": "RescanSeries", "seriesId": sid})
-            entry = state.setdefault(str(sid), {"title": title, "dest": dest, "seasons": []})
-            entry["seasons"] = sorted(set(entry["seasons"]) | {n for n, _ in done})
+        try:
+            process_series(s, sources, finished, in_queue, state)
+        except urllib.error.HTTPError as e:       # one show's problem shouldn't stop the others
+            problems.append(f"{s['title']}: Sonarr API error HTTP {e.code}: {e.read()[:300]!r}")
+        except Exception as e:
+            problems.append(f"{s['title']}: error: {e!r}")
+        finally:
             save_state(state)
-    save_state(state)
+
+
+def process_series(s, sources, finished, in_queue, state):
+    path = s["path"].rstrip("/")
+    if not any(path.startswith(src + "/") for src in sources):
+        return
+    sid, title = s["id"], s["title"]
+    local_path = to_local(path)
+    dest = finished + "/" + os.path.basename(path)
+    local_dest = to_local(dest)
+    known = str(sid) in state
+    if not os.path.isdir(local_path) and not known:
+        return
+    efs = [f for f in api("GET", f"/episodefile?seriesId={sid}")
+           if to_local(f["path"]).startswith(local_path + "/")]
+    if not efs and not known:
+        return                     # nothing of ours to move
+    if sid in in_queue:
+        waiting.append(f"{title}: still downloading")
+        return
+    eps = api("GET", f"/episode?seriesId={sid}")
+    by_season = {}
+    for f in efs:
+        by_season.setdefault(f["seasonNumber"], []).append(to_local(f["path"]))
+    all_files = {p for fl in by_season.values() for p in fl}
+    checks = {n: check_season(n, eps, fl, all_files) for n, fl in sorted(by_season.items()) if n > 0}
+    ended = s["status"] == "ended" and not s.get("nextAiring")
+
+    if ended:
+        not_ready = [txt for ok, txt in checks.values() if not ok]
+        if not_ready:
+            waiting.extend(f"{title}: {t}" for t in not_ready)
+            return
+        note = "; ".join(f"S{n:02d} {t}" for n, (ok, t) in checks.items() if t)
+        note = f" ({note})" if note else ""
+        if not os.path.exists(local_dest) and not known:
+            # Simple case: let Sonarr move the whole folder.
+            if not DRY:
+                s["path"] = dest
+                api("PUT", f"/series/{sid}?moveFiles=true", s)
+            log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {title} (ended, whole show){note}")
+        else:
+            # Earlier seasons are already in the finished folder: merge the
+            # rest in, then point Sonarr at the finished folder and rescan.
+            n = 0
+            if os.path.isdir(local_path):
+                for d, _, names in os.walk(local_path):
+                    for name in names:
+                        n += move_file(os.path.join(d, name), local_path, local_dest)
+                remove_empty_dirs(local_path)
+            if not DRY:
+                s["path"] = dest
+                api("PUT", f"/series/{sid}?moveFiles=false", s)
+                api("POST", "/command", {"name": "RescanSeries", "seriesId": sid})
+                state.pop(str(sid), None)
+            log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {title} (ended, last {n} file(s), "
+                f"Sonarr now points at the finished folder){note}")
+        moved.append(title + note)
+        return
+
+    # Still airing / more seasons coming: move each finished season.
+    done = []
+    for n, (ok, txt) in checks.items():
+        if not ok:
+            waiting.append(f"{title}: {txt}")
+            continue
+        season_files = {x["id"] for x in efs if x["seasonNumber"] == n}
+        ep_ids = [e["id"] for e in eps if e["seasonNumber"] == n and e.get("hasFile")
+                  and e.get("episodeFileId") in season_files]
+        season_over = not any((parse(e.get("airDateUtc")) or NOW) >= NOW
+                              for e in eps if e["seasonNumber"] == n)
+        # unmonitor BEFORE moving: if Sonarr fails here nothing has moved yet, while
+        # files moved away from still-monitored episodes would be downloaded again
+        if not DRY and ep_ids:
+            api("PUT", "/episode/monitor", {"episodeIds": ep_ids, "monitored": False})
+        done.append((n, season_over))
+        if not DRY:                       # recorded before the move, so a crash halfway is still known
+            entry = state.setdefault(str(sid), {"title": title, "dest": dest, "seasons": []})
+            entry["seasons"] = sorted(set(entry["seasons"]) | {n})
+            save_state(state)
+        count = 0
+        for f in by_season[n]:
+            for p in [f] + sidecars(f, all_files):
+                count += move_file(p, local_path, local_dest)
+        label = f"{title} S{n:02d}" + (f" ({txt})" if txt else "")
+        log(f"{'WOULD MOVE' if DRY else 'MOVED'}  {label}: {count} file(s) -> {dest}")
+        moved.append(label)
+    if done:
+        remove_empty_dirs(local_path, keep_root=True)   # e.g. an emptied "Season 01" folder
+    if done and not DRY:
+        over = {n for n, o in done if o}
+        if over:
+            fresh = api("GET", f"/series/{sid}")
+            for season in fresh["seasons"]:
+                if season["seasonNumber"] in over:
+                    season["monitored"] = False
+            api("PUT", f"/series/{sid}?moveFiles=false", fresh)
+        api("POST", "/command", {"name": "RescanSeries", "seriesId": sid})
 
 
 def main():
