@@ -1,5 +1,7 @@
 # sonarr-season-mover
 
+<img src="assets/banner.png" alt="sonarr-season-mover">
+
 Moves shows that have finished airing from your "airing" folder to a "finished" folder, **one season at a time**. It uses [Sonarr](https://sonarr.tv) to decide what's finished. It's made for seasonal anime, but works for any show. It's a single Python script with no dependencies, meant to run daily, and it **never deletes anything**.
 
 Pairs well with [anichart-sonarr](https://github.com/SailorMaya/anichart-sonarr), which adds each new season's shows to the airing folder.
