@@ -1,0 +1,10 @@
+# ~/.config/systemd/user/sonarr-season-mover.service
+# (run it as a user that may move the media files, or make it a system service)
+[Unit]
+Description=Move finished seasons from airing to finished folders
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/sonarr-season-mover/sonarr-season-mover.py --config %h/sonarr-season-mover/sonarr-season-mover.conf

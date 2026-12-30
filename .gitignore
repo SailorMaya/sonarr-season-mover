@@ -1,0 +1,5 @@
+__pycache__/
+*.bak*
+sonarr-season-mover.conf
+*.log
+state.json

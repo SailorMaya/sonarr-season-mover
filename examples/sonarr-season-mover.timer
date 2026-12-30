@@ -1,0 +1,12 @@
+# ~/.config/systemd/user/sonarr-season-mover.timer
+# Enable with: systemctl --user enable --now sonarr-season-mover.timer
+[Unit]
+Description=Run sonarr-season-mover daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

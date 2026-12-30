@@ -1,0 +1,49 @@
+# sonarr-season-mover config: copy to sonarr-season-mover.conf and edit.
+# Environment variables with the same names override these values.
+
+# --- Sonarr -----------------------------------------------------------------
+SONARR_URL=http://localhost:8989
+# API key from Sonarr > Settings > General > Security ...
+SONARR_API_KEY=
+# ... or the path to Sonarr's config.xml to read it from
+#SONARR_CONFIG=/path/to/sonarr/config.xml
+
+# Only show what would be moved. Start with true, check the output, then set false.
+DRY_RUN=true
+
+# --- Folders, as SONARR sees them ------------------------------------------------
+# Airing folder(s): shows whose Sonarr path is inside one of these are checked.
+# Separate several with |
+SOURCE_DIRS=/tv/Anime Airing
+# Where finished seasons/shows go (same layout: <FINISHED_DIR>/<show folder>/...)
+FINISHED_DIR=/tv/Anime Finished
+
+# If this script sees the files under a different path than Sonarr does (e.g.
+# Sonarr runs in Docker with /mnt/media/tv mounted as /tv), map the root here.
+# Leave empty when the paths are the same.
+SONARR_ROOT=
+LOCAL_ROOT=
+
+# --- When is a season finished? ---------------------------------------------------
+# Wait this many days after the season's last aired episode.
+WAIT_DAYS=14
+# A gap of this many days to the next episode counts as a break (split cour):
+# what has aired so far is moved.
+BREAK_DAYS=45
+# Move anyway after this many days, even if aired episodes are still missing.
+GIVE_UP_DAYS=60
+# Don't touch a show whose files changed in the last N hours (encoding, renaming).
+QUIET_HOURS=48
+
+# --- New folders ------------------------------------------------------------------
+# Owner and mode for folders the script creates. Empty = leave as created.
+# Unraid: DIR_UID=99, DIR_GID=100, DIR_MODE=0777 (nobody:users)
+DIR_UID=
+DIR_GID=
+DIR_MODE=
+
+# --- Other --------------------------------------------------------------------
+# Where the log and state.json go (default ~/.local/state/sonarr-season-mover)
+#DATA_DIR=/config/sonarr-season-mover
+# auto = Unraid notifications when running on Unraid, false = off
+NOTIFY=auto
